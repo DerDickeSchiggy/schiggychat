@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Direkt-Chat</title>
+<style>
+[hidden]{display:none!important} body{font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;padding:16px;background:#eef1f5}
+input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #c8cfd9} button{background:#2563eb;color:#fff;border:0}
+form{display:flex;gap:6px;margin:8px 0} input{flex:1;min-width:0}
+#verlauf{height:55vh;overflow-y:auto;background:#fff;border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:6px}
+p{margin:6px 0} .m{padding:8px 12px;border-radius:14px;background:#e5e7eb;align-self:flex-start;max-width:80%;overflow-wrap:anywhere} .ich{align-self:flex-end;background:#2563eb;color:#fff}
+.z{display:flex;gap:8px;align-items:flex-end}.z.r{flex-direction:row-reverse;align-self:flex-end} img.pb{width:32px;height:32px;border-radius:50%;object-fit:cover} #verlauf{background-size:cover;background-position:center} label{display:block;margin:6px 0;font-size:14px}
+header{display:flex;justify-content:space-between;align-items:center}
+details{position:relative} summary{list-style:none;cursor:pointer;display:flex;gap:8px;align-items:center;background:#fff;padding:6px 10px;border-radius:20px}
+#menue{position:absolute;right:0;top:110%;z-index:2;width:250px;background:#fff;padding:12px;border-radius:12px;box-shadow:0 6px 24px #0004}
+#menue button{width:100%;margin-top:6px} #menue input[type=file]{width:100%;box-sizing:border-box}
+body.dunkel{background:#111827;color:#e5e7eb} .dunkel summary,.dunkel #menue,.dunkel #verlauf{background-color:#1f2937} .dunkel .m{background:#374151} .dunkel .m.ich{background:#2563eb} .dunkel input{background:#1f2937;color:#e5e7eb}
+dialog::backdrop{background:#0008} .dunkel dialog{background:#1f2937;color:#e5e7eb}
+#freunde{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0} #freunde button{background:#64748b}
+</style></head><body>
+<header><h2>Direkt-Chat</h2>
+<details id="einst"><summary><img class="pb" id="kopfBild" alt=""><b id="kopfName">Gast</b> ⚙️</summary>
+<div id="menue">
+  <label>Profilbild <input type="file" id="pbWahl" accept="image/*"></label>
+  <label>Chat-Hintergrund <input type="file" id="bgWahl" accept="image/*"></label>
+  <button type="button" id="reset">Bilder entfernen</button>
+  <label><input type="checkbox" id="dunkel"> Dunkelmodus</label>
+  <label><input type="checkbox" id="ton"> Ton bei neuer Nachricht</label>
+  <label>Schriftgröße <select id="schrift"><option value="14px">Klein</option><option value="16px">Normal</option><option value="20px">Groß</option></select></label>
+  <button type="button" id="leeren">Chatverlauf leeren</button>
+  <button type="button" id="trennen">Chat beenden</button>
+  <button type="button" id="abmelden">Name wechseln</button>
+</div></details></header>
+<form id="start"><input id="name" placeholder="Dein Name" required pattern="[A-Za-z0-9]{3,20}" title="3-20 Buchstaben oder Zahlen"><button>Los</button></form>
+
+<p id="info"></p>
+<div id="chat" hidden>
+  <form id="anfrage"><input id="partner" placeholder="Name der anderen Person" required><button>Anfragen</button></form>
+  <div id="freunde"></div>
+  <div id="verlauf"></div>
+  <form id="senden"><input id="text" placeholder="Nachricht…" autocomplete="off" maxlength="2000"><button>Senden</button></form>
+</div>
+<dialog id="fenster" style="border:0;border-radius:14px;padding:20px;width:min(90vw,320px)">
+  <form id="nameForm" style="flex-direction:column">
+    <b>Neuen Namen eingeben</b>
+    <input id="neuName" required pattern="[A-Za-z0-9]{3,20}" title="3-20 Buchstaben oder Zahlen">
+    <button>Speichern</button>
+    <button type="button" id="abbrechen" style="background:#64748b">Abbrechen</button>
+  </form>
+</dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id), PRE = "dchat-x7q-";
+let peer, verbindung;
+const info = t => $("info").textContent = t;
+const lade = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
+const merke = (k, v) => { try { localStorage.setItem(k, v); } catch { info("Bild gilt nur bis zum Neuladen."); } };
+let meinBild = lade("pb"), seinBild = "";
+const LEER = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'><circle cx='1' cy='1' r='1' fill='gray'/></svg>";
+const setzeHintergrund = b => $("verlauf").style.backgroundImage = b ? "url(" + b + ")" : "";
+setzeHintergrund(lade("bg"));
+// Bild verkleinern, damit es gespeichert und verschickt werden kann
+async function verkleinere(datei, max) {
+  const img = await createImageBitmap(datei);
+  const f = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * f); c.height = Math.round(img.height * f);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.8);
+}
+function wahl(id, key, max, fertig) {
+  $(id).onchange = async () => {
+    const datei = $(id).files[0];
+    if (!datei) return;
+    try { const b = await verkleinere(datei, max); merke(key, b); fertig(b); }
+    catch { info("Dieses Bild kann nicht geladen werden."); }
+  };
+}
+const sendeBild = () => { if (verbindung?.open) verbindung.send({ typ: "bild", bild: meinBild }); };
+wahl("pbWahl", "pb", 128, b => { meinBild = b; $("kopfBild").src = b; document.querySelectorAll(".r img").forEach(i => i.src = b); sendeBild(); });
+wahl("bgWahl", "bg", 1280, setzeHintergrund);
+$("reset").onclick = () => {
+  meinBild = ""; $("kopfBild").src = LEER; merke("pb", ""); merke("bg", ""); setzeHintergrund("");
+  document.querySelectorAll(".r img").forEach(i => i.src = LEER); sendeBild();
+};
+function zeigeText(text, ich) {
+  const d = document.createElement("div"); d.className = "m" + (ich ? " ich" : ""); d.textContent = text;
+  const z = document.createElement("div"); z.className = "z" + (ich ? " r" : "");
+  const i = document.createElement("img"); i.className = "pb"; i.alt = ""; i.src = (ich ? meinBild : seinBild) || LEER;
+  z.append(i, d); $("verlauf").append(z); $("verlauf").scrollTop = 1e9;
+}
+let mit = "";
+const json = k => { try { return JSON.parse(lade(k)) || []; } catch { return []; } };
+const ichName = () => lade("name");
+const freunde = () => json("freunde:" + ichName());
+const verlaufKey = p => "chat:" + ichName() + ":" + p;
+function zeigeFreunde() {
+  $("freunde").replaceChildren(...freunde().map(f => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = "💬 " + f;
+    b.onclick = () => { $("partner").value = f; $("anfrage").requestSubmit(); };
+    return b;
+  }));
+}
+function neuerFreund(f) {
+  if (!freunde().includes(f)) merke("freunde:" + ichName(), JSON.stringify([...freunde(), f]));
+  zeigeFreunde();
+}
+function speichere(text, ich) {
+  merke(verlaufKey(mit), JSON.stringify([...json(verlaufKey(mit)), { text, ich }].slice(-500)));
+}
+function zeigeVerlauf(p) {
+  mit = p; $("verlauf").replaceChildren();
+  json(verlaufKey(p)).forEach(n => zeigeText(n.text, n.ich));
+}
+function verbinde(c, partner) {
+  verbindung = c; seinBild = ""; zeigeVerlauf(partner);
+  c.on("open", sendeBild);
+  c.on("data", d => {
+    if (verbindung !== c) return;
+    if (d.typ === "ok") { info("Verbunden mit " + partner); neuerFreund(partner); }
+    if (d.typ === "bild" && (d.bild === "" || String(d.bild).startsWith("data:image/jpeg;base64,"))) {
+      seinBild = d.bild; document.querySelectorAll(".z:not(.r) img").forEach(i => i.src = seinBild || LEER);
+    }
+    if (d.typ === "text") { zeigeText(String(d.text), false); speichere(String(d.text), false); piep(); }
+  });
+  c.on("close", () => { if (verbindung === c) { verbindung = null; info(partner + " hat abgelehnt oder ist offline."); } });
+}
+$("start").onsubmit = e => {
+  e.preventDefault();
+  if (!window.Peer) return info("Keine Internetverbindung oder Skript blockiert.");
+  const name = $("name").value.toLowerCase();
+  info("Verbinde…");
+  peer = new Peer(PRE + name);
+  const versuch = peer;
+  setTimeout(() => {
+    if (peer === versuch && !versuch.open && !versuch.destroyed)
+      info("Keine Verbindung zum Vermittlungsserver. Öffne die Seite direkt im Browser oder probier ein anderes Netz (z. B. mobile Daten).");
+  }, 10000);
+  peer.on("open", () => { $("kopfName").textContent = name; merke("name", name); $("start").hidden = true; $("chat").hidden = false; info("Du bist online als " + name); zeigeFreunde(); });
+  peer.on("error", f => info(f.type === "unavailable-id" ? "Name ist gerade belegt." : f.type === "peer-unavailable" ? "Diese Person ist nicht online." : "Fehler: " + f.type));
+  peer.on("connection", c => c.on("open", () => {
+    const partner = c.peer.slice(PRE.length);
+    if (verbindung || !confirm(partner + " möchte mit dir chatten. Annehmen?")) return c.close();
+    verbinde(c, partner); neuerFreund(partner); c.send({ typ: "ok" }); sendeBild(); info("Verbunden mit " + partner);
+  }));
+};
+$("anfrage").onsubmit = e => {
+  e.preventDefault();
+  const partner = $("partner").value.trim().toLowerCase();
+  verbindung?.close();
+  info("Anfrage an " + partner + " gesendet…");
+  verbinde(peer.connect(PRE + partner), partner);
+};
+$("senden").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  if (!verbindung?.open) return info("Noch nicht verbunden.");
+  verbindung.send({ typ: "text", text }); zeigeText(text, true); speichere(text, true); $("text").value = "";
+};
+$("kopfBild").src = meinBild || LEER;
+$("name").value = lade("name");
+$("dunkel").checked = lade("dunkel") === "1";
+$("ton").checked = lade("ton") === "1";
+$("schrift").value = lade("schrift") || "16px";
+const anwenden = () => { document.body.classList.toggle("dunkel", $("dunkel").checked); $("verlauf").style.fontSize = $("schrift").value; };
+for (const id of ["dunkel", "ton", "schrift"]) $(id).onchange = () => {
+  merke(id, id === "schrift" ? $(id).value : $(id).checked ? "1" : ""); anwenden();
+};
+anwenden();
+let audio;
+function piep() {
+  if (!$("ton").checked) return;
+  audio ||= new AudioContext();
+  const o = audio.createOscillator(); o.connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.12);
+}
+$("leeren").onclick = () => { $("verlauf").replaceChildren(); if (mit) merke(verlaufKey(mit), "[]"); };
+$("trennen").onclick = () => { const c = verbindung; verbindung = null; c?.close(); info("Chat beendet."); };
+$("abmelden").onclick = () => { $("einst").open = false; $("neuName").value = lade("name"); $("fenster").showModal(); };
+$("abbrechen").onclick = () => $("fenster").close();
+$("nameForm").onsubmit = e => {
+  e.preventDefault();
+  const name = $("neuName").value;
+  $("fenster").close();
+  const c = verbindung; verbindung = null; c?.close(); peer?.destroy(); peer = null; seinBild = ""; mit = ""; $("freunde").replaceChildren();
+  $("verlauf").replaceChildren(); $("chat").hidden = true; $("start").hidden = false;
+  merke("name", name); $("name").value = name; $("kopfName").textContent = name;
+  $("start").requestSubmit();
+};
+// gespeicherten Namen beim Öffnen automatisch benutzen
+if (lade("name")) { $("kopfName").textContent = lade("name"); zeigeFreunde(); $("start").requestSubmit(); }
+</script></body></html>
